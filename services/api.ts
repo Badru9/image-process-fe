@@ -2,7 +2,7 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 
 export interface JobStatus {
   id: string;
-  status: string;
+  status: "pending" | "processing" | "completed" | "failed";
   progress: number;
   error?: string;
   downloadUrl?: string;
