@@ -1,31 +1,29 @@
 "use client";
 
-import {
-  Button,
-  FieldError,
-  Input,
-  ProgressBar,
-  TextField,
-  toast,
-} from "@heroui/react";
+import { useJobPolling } from "@/hooks/useJobPolling";
+import { uploadImage } from "@/services/api";
+import { Button, Link, ProgressBar, toast } from "@heroui/react";
 import {
   CheckCircleIcon,
+  DownloadIcon,
   ImageIcon as PhImage,
   XIcon,
 } from "@phosphor-icons/react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FileRejection, useDropzone } from "react-dropzone";
-import { getJobStatus, uploadImage } from "@/services/api";
+import { MAX_FILE_SIZE } from "../constants";
+
+type JobStatus = "pending" | "processing" | "completed" | "failed";
 
 interface UploadedFile {
   id: string;
   file: File | null;
   name: string;
   size: string;
-  progress: number;
+  uploadProgress: number;
   done: boolean;
   jobId?: string;
-  status?: "pending" | "processing" | "completed" | "failed";
+  status?: JobStatus;
   error?: string;
   downloadUrl?: string;
 }
@@ -49,11 +47,17 @@ export default function Dropzone({ onUpload }: DropzoneProps) {
   const [urlValue, setUrlValue] = useState("");
   const [urlLoading, setUrlLoading] = useState(false);
   const [urlError, setUrlError] = useState("");
-  const progressRefs = useRef<Record<string, ReturnType<typeof setInterval>>>(
+
+  const progressTimers = useRef<Record<string, ReturnType<typeof setInterval>>>(
     {},
   );
 
-  // ── Simulate upload progress ──────────────────────────────────────────────
+  // Cleanup progress simulation timers on unmount
+  useEffect(() => {
+    return () => {
+      Object.values(progressTimers.current).forEach(clearInterval);
+    };
+  }, []);
 
   const simulateProgress = useCallback((id: string) => {
     let progress = 0;
@@ -62,75 +66,54 @@ export default function Dropzone({ onUpload }: DropzoneProps) {
       setUploadedFiles((prev) =>
         prev.map((f) =>
           f.id === id
-            ? { ...f, progress: Math.round(progress), done: progress >= 100 }
+            ? {
+                ...f,
+                uploadProgress: Math.round(progress),
+                done: progress >= 100,
+              }
             : f,
         ),
       );
       if (progress >= 100) {
         clearInterval(interval);
-        delete progressRefs.current[id];
+        delete progressTimers.current[id];
       }
     }, 150);
-    progressRefs.current[id] = interval;
+    progressTimers.current[id] = interval;
   }, []);
 
-  const pollJobStatus = useCallback(async (fileId: string, jobId: string) => {
-    const interval = setInterval(async () => {
-      try {
-        const data = await getJobStatus(jobId);
-        setUploadedFiles((prev) =>
-          prev.map((f) =>
-            f.id === fileId
-              ? {
-                  ...f,
-                  status: data.status,
-                  progress:
-                    data.progress ||
-                    (data.status === "completed" ? 100 : f.progress),
-                  error: data.error,
-                  downloadUrl: data.downloadUrl,
-                }
-              : f,
-          ),
-        );
+  const onJobComplete = useCallback((fileId: string, downloadUrl: string) => {
+    setUploadedFiles((prev) =>
+      prev.map((f) =>
+        f.id === fileId
+          ? { ...f, status: "completed", downloadUrl, uploadProgress: 100 }
+          : f,
+      ),
+    );
+  }, []);
 
-        // Stop polling if job is completed or failed
-        if (data.status === "completed" || data.status === "failed") {
-          clearInterval(interval);
-        }
-      } catch (error) {
-        console.error("Error polling job status:", error);
-        setUploadedFiles((prev) =>
-          prev.map((f) =>
-            f.id === fileId
-              ? { ...f, status: "failed", error: "Gagal memeriksa status job" }
-              : f,
-          ),
-        );
-        clearInterval(interval);
-      }
-    }, 2000); // Poll every 2 seconds
-
-    // Store interval to clear it later if needed
-    // In a real app, you might want to store this in a ref or cleanup properly
+  const onJobError = useCallback((fileId: string, error: string) => {
+    setUploadedFiles((prev) =>
+      prev.map((f) =>
+        f.id === fileId ? { ...f, status: "failed", error } : f,
+      ),
+    );
   }, []);
 
   const onDrop = useCallback(
     async (accepted: File[], rejections: FileRejection[]) => {
       if (rejections.length > 0) {
-        toast("Format tidak didukung", {
-          description: "Hanya file PNG, JPG, atau WEBP yang diterima.",
+        toast("Unsupported format", {
+          description: "Only PNG, JPG, or WEBP files are accepted.",
           variant: "danger",
         });
         return;
       }
 
-      // Process each file
       for (const file of accepted) {
-        // Validate file size (max 20MB)
-        if (file.size > 20 * 1024 * 1024) {
-          toast("File terlalu besar", {
-            description: "Maksimal ukuran file adalah 20MB.",
+        if (file.size > MAX_FILE_SIZE) {
+          toast("File too large", {
+            description: "Maximum file size is 20MB.",
             variant: "danger",
           });
           continue;
@@ -144,37 +127,30 @@ export default function Dropzone({ onUpload }: DropzoneProps) {
             file,
             name: file.name,
             size: formatSize(file.size),
-            progress: 0,
+            uploadProgress: 0,
             done: false,
             status: "pending",
           },
         ]);
 
         try {
-          // Upload file to backend
           const data = await uploadImage(file);
-          const jobId = data.jobId;
-
-          // Update file with jobId
           setUploadedFiles((prev) =>
             prev.map((f) =>
-              f.id === id ? { ...f, jobId, status: "pending" } : f,
+              f.id === id ? { ...f, jobId: data.job_id, status: "pending" } : f,
             ),
           );
-
-          // Start polling for job status
-          pollJobStatus(id, jobId);
         } catch (error) {
           console.error("Upload error:", error);
           setUploadedFiles((prev) =>
             prev.map((f) =>
               f.id === id
-                ? { ...f, status: "failed", error: "Gagal mengupload file" }
+                ? { ...f, status: "failed", error: "Failed to upload file" }
                 : f,
             ),
           );
-          toast("Upload gagal", {
-            description: "Terjadi kesalahan saat mengupload file.",
+          toast("Upload failed", {
+            description: "An error occurred while uploading the file.",
             variant: "danger",
           });
         }
@@ -193,8 +169,6 @@ export default function Dropzone({ onUpload }: DropzoneProps) {
       },
     });
 
-  // ── URL upload ────────────────────────────────────────────────────────────
-
   const handleUrlUpload = useCallback(async () => {
     const trimmed = urlValue.trim();
     if (!trimmed) return;
@@ -203,7 +177,7 @@ export default function Dropzone({ onUpload }: DropzoneProps) {
       new URL(trimmed);
       setUrlError("");
     } catch {
-      setUrlError("Masukkan URL yang valid.");
+      setUrlError("Enter a valid URL.");
       return;
     }
 
@@ -213,7 +187,7 @@ export default function Dropzone({ onUpload }: DropzoneProps) {
 
     setUploadedFiles((prev) => [
       ...prev,
-      { id, file: null, name, size: "—", progress: 0, done: false },
+      { id, file: null, name, size: "—", uploadProgress: 0, done: false },
     ]);
     setUrlValue("");
     setUrlLoading(false);
@@ -221,14 +195,14 @@ export default function Dropzone({ onUpload }: DropzoneProps) {
   }, [urlValue, simulateProgress]);
 
   const removeFile = useCallback((id: string) => {
-    clearInterval(progressRefs.current[id]);
-    delete progressRefs.current[id];
+    clearInterval(progressTimers.current[id]);
+    delete progressTimers.current[id];
     setUploadedFiles((prev) => prev.filter((f) => f.id !== id));
   }, []);
 
   const handleCancel = useCallback(() => {
-    Object.values(progressRefs.current).forEach(clearInterval);
-    progressRefs.current = {};
+    Object.values(progressTimers.current).forEach(clearInterval);
+    progressTimers.current = {};
     setUploadedFiles([]);
     setUrlValue("");
     setUrlError("");
@@ -257,6 +231,7 @@ export default function Dropzone({ onUpload }: DropzoneProps) {
           </div>
 
           <div className="px-6 py-5 space-y-4">
+            {/* Dropzone area */}
             <div
               {...getRootProps()}
               role="button"
@@ -295,184 +270,155 @@ export default function Dropzone({ onUpload }: DropzoneProps) {
             {uploadedFiles.length > 0 && (
               <div className="space-y-2">
                 {uploadedFiles.map((f) => (
-                  <div
+                  <FileItem
                     key={f.id}
-                    className="flex items-center gap-3 px-3 py-2.5 rounded-xl border border-default-100 bg-background"
-                  >
-                    {/* Thumbnail */}
-                    <div
-                      aria-hidden="true"
-                      className="w-10 h-10 rounded-lg bg-foreground flex items-center justify-center shrink-0"
-                    >
-                      <PhImage size={18} weight="duotone" color="white" />
-                    </div>
-
-                    {/* Info + progress bar */}
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-foreground truncate mb-0.5">
-                        {f.name}
-                      </p>
-                      {f.jobId && (
-                        <p className="text-xs text-default-400 mb-1">
-                          Job ID: {f.jobId}
-                        </p>
-                      )}
-                      <p className="text-xs text-default-400 mb-1.5">
-                        {f.size}
-                      </p>
-
-                      {/* Status-based UI */}
-                      {f.status === "processing" && (
-                        <ProgressBar
-                          value={f.progress}
-                          aria-label={`Processing ${f.name}`}
-                          color="accent"
-                          size="sm"
-                          className="w-full"
-                        >
-                          <ProgressBar.Track>
-                            <ProgressBar.Fill />
-                          </ProgressBar.Track>
-                        </ProgressBar>
-                      )}
-
-                      {f.status === "completed" && (
-                        <>
-                          <ProgressBar
-                            value={100}
-                            aria-label={`Upload complete for ${f.name}`}
-                            color="success"
-                            size="sm"
-                            className="w-full"
-                          >
-                            <ProgressBar.Track>
-                              <ProgressBar.Fill />
-                            </ProgressBar.Track>
-                          </ProgressBar>
-                          {f.downloadUrl && (
-                            <a
-                              href={f.downloadUrl}
-                              download={`${f.name.split(".")[0]}.webp`}
-                              className="text-sm font-medium text-primary mt-2 block"
-                            >
-                              Download Processed Image
-                            </a>
-                          )}
-                        </>
-                      )}
-
-                      {f.status === "failed" && (
-                        <div className="text-xs text-danger-500 mt-1">
-                          {f.error || "Terjadi kesalahan saat memproses gambar"}
-                        </div>
-                      )}
-
-                      {f.status === "pending" && (
-                        <ProgressBar
-                          value={f.progress}
-                          aria-label={`Upload progress for ${f.name}`}
-                          color={f.done ? "success" : "accent"}
-                          size="sm"
-                          className="w-full"
-                        >
-                          <ProgressBar.Track>
-                            <ProgressBar.Fill />
-                          </ProgressBar.Track>
-                        </ProgressBar>
-                      )}
-                    </div>
-
-                    <span className="text-xs text-default-400 shrink-0 min-w-8 text-right">
-                      {f.progress}%
-                    </span>
-
-                    {f.done ? (
-                      <CheckCircleIcon
-                        size={20}
-                        weight="fill"
-                        className="text-success-500 shrink-0"
-                        aria-label="Upload complete"
-                      />
-                    ) : (
-                      <Button
-                        isIconOnly
-                        size="sm"
-                        variant="tertiary"
-                        aria-label={`Remove ${f.name}`}
-                        onPress={() => removeFile(f.id)}
-                        className="shrink-0 text-default-400"
-                      >
-                        <XIcon size={14} weight="bold" />
-                      </Button>
-                    )}
-                  </div>
+                    file={f}
+                    onRemove={removeFile}
+                    onJobComplete={onJobComplete}
+                    onJobError={onJobError}
+                  />
                 ))}
               </div>
             )}
-
-            {/* Divider */}
-            <div className="flex items-center gap-3">
-              <div className="flex-1 h-px bg-default-100" />
-              <span className="text-xs text-default-400">or</span>
-              <div className="flex-1 h-px bg-default-100" />
-            </div>
-
-            <div className="space-y-2">
-              <p className="text-sm font-semibold text-foreground">
-                Import from URL
-              </p>
-              <div className="flex gap-2 items-start">
-                <TextField
-                  className="flex-1"
-                  isInvalid={!!urlError}
-                  value={urlValue}
-                  onChange={setUrlValue}
-                  onKeyDown={(e) => e.key === "Enter" && handleUrlUpload()}
-                  aria-label="Image URL to import"
-                >
-                  <Input
-                    type="url"
-                    placeholder="Add file URL"
-                    onFocus={() => {
-                      if (urlError) setUrlError("");
-                    }}
-                  />
-                  {urlError && <FieldError>{urlError}</FieldError>}
-                </TextField>
-
-                <Button
-                  variant="secondary"
-                  onPress={handleUrlUpload}
-                  isDisabled={!urlValue.trim()}
-                  isPending={urlLoading}
-                  className="shrink-0"
-                >
-                  Upload
-                </Button>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-end px-6 py-4 border-t border-default-100">
-            <div className="flex gap-2">
-              <Button
-                variant="secondary"
-                onPress={handleCancel}
-                className="font-medium"
-              >
-                Cancel
-              </Button>
-
-              <Button
-                onPress={handleCancel}
-                isDisabled={uploadedFiles.length === 0}
-              >
-                Submit
-              </Button>
-            </div>
           </div>
         </div>
       </div>
     </>
+  );
+}
+
+// Each FileItem independently polls its own job via useJobPolling.
+// This is the idiomatic React pattern — hooks can't be called in loops,
+// so each mounted FileItem is its own hook owner.
+
+interface FileItemProps {
+  file: UploadedFile;
+  onRemove: (id: string) => void;
+  onJobComplete: (fileId: string, downloadUrl: string) => void;
+  onJobError: (fileId: string, error: string) => void;
+}
+
+function FileItem({
+  file,
+  onRemove,
+  onJobComplete,
+  onJobError,
+}: FileItemProps) {
+  const { status, error, downloadUrl } = useJobPolling({
+    jobId: file.jobId ?? null,
+    enabled:
+      !!file.jobId && !["completed", "failed"].includes(file.status ?? ""),
+    onComplete: (url) => {
+      if (url) onJobComplete(file.id, url);
+    },
+    onError: (msg) => onJobError(file.id, msg),
+  });
+
+  // Determine display values — prefer live hook data, fall back to file state
+  const displayStatus = status ?? file.status;
+  const displayError = error ?? file.error;
+  const displayDownloadUrl = downloadUrl ?? file.downloadUrl;
+
+  return (
+    <div className="flex items-center gap-3 px-3 py-2.5 rounded-xl border border-default-100 bg-background">
+      {/* Thumbnail */}
+      <div
+        aria-hidden="true"
+        className="w-10 h-10 rounded-lg bg-foreground flex items-center justify-center shrink-0"
+      >
+        <PhImage size={18} weight="duotone" color="white" />
+      </div>
+
+      {/* Info + status */}
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-medium text-foreground truncate mb-0.5">
+          {file.name}
+        </p>
+        {file.jobId && (
+          <p className="text-xs text-default-400 mb-1">Job ID: {file.jobId}</p>
+        )}
+        <p className="text-xs text-default-400 mb-1.5">{file.size}</p>
+
+        {/* Status: pending / processing → progress bar */}
+        {(displayStatus === "pending" || displayStatus === "processing") && (
+          <ProgressBar
+            value={file.uploadProgress}
+            aria-label={`Processing ${file.name}`}
+            color="accent"
+            size="sm"
+            className="w-full"
+          >
+            <ProgressBar.Track>
+              <ProgressBar.Fill />
+            </ProgressBar.Track>
+          </ProgressBar>
+        )}
+
+        {/* Status: completed → 100% bar + download link */}
+        {displayStatus === "completed" && (
+          <>
+            <ProgressBar
+              value={100}
+              aria-label={`Complete for ${file.name}`}
+              color="success"
+              size="sm"
+              className="w-full"
+            >
+              <ProgressBar.Track>
+                <ProgressBar.Fill />
+              </ProgressBar.Track>
+            </ProgressBar>
+            {displayDownloadUrl && (
+              <Button variant="primary" className="mt-2">
+                <Link
+                  href={displayDownloadUrl}
+                  download={`${file.name.split(".")[0]}.webp`}
+                  className="text-sm font-medium text-slate-200 no-underline"
+                >
+                  Download Processed Image
+                  <Link.Icon
+                    className="text-primary size-10"
+                    aria-hidden="true"
+                  >
+                    <DownloadIcon weight="bold" size={16} />
+                  </Link.Icon>
+                </Link>
+              </Button>
+            )}
+          </>
+        )}
+
+        {/* Status: failed → error message */}
+        {displayStatus === "failed" && (
+          <div className="text-xs text-danger-500 mt-1">
+            {displayError || "An error occurred during processing"}
+          </div>
+        )}
+      </div>
+
+      <span className="text-xs text-default-400 shrink-0 min-w-8 text-right">
+        {displayStatus === "completed" ? "100" : file.uploadProgress}%
+      </span>
+
+      {displayStatus === "completed" ? (
+        <CheckCircleIcon
+          size={20}
+          weight="fill"
+          className="text-success-500 shrink-0"
+          aria-label="Upload complete"
+        />
+      ) : (
+        <Button
+          isIconOnly
+          size="sm"
+          variant="tertiary"
+          aria-label={`Remove ${file.name}`}
+          onPress={() => onRemove(file.id)}
+          className="shrink-0 text-default-400"
+        >
+          <XIcon size={14} weight="bold" />
+        </Button>
+      )}
+    </div>
   );
 }

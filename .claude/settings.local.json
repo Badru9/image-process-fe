@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__heroui-react__get_component_docs",
+      "mcp__heroui-react__list_components",
+      "Bash(npm install *)",
+      "Bash(npx tsc *)",
+      "Bash(npm run *)",
+      "Bash(git add *)",
+      "Bash(git commit *)"
+    ]
+  }
+}

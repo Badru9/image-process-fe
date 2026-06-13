@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "jcodemunch-mcp-code-retrieval": {
+      "source": "aradotso/mcp-skills",
+      "sourceType": "github",
+      "skillPath": "skills/jcodemunch-mcp-code-retrieval/SKILL.md",
+      "computedHash": "de380ff60c01509428fe32409838881ab81bd5a01cc9a30111cb6f68ad6ddb00"
+    }
+  }
+}
