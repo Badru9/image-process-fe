@@ -10,6 +10,11 @@
 !.yarn/releases
 !.yarn/versions
 
+# local tooling (do not track)
+/.claude
+/.agents
+/docs/**
+
 # testing
 /coverage
 
